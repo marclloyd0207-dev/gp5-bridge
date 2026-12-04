@@ -40,6 +40,16 @@
   #log { margin-top: 10px; height: 240px; overflow: auto; background: #0b0e12; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 12px/1.5 ui-monospace, Consolas, monospace; color: #c7d0db; white-space: pre-wrap; }
   label.chk { display: flex; gap: 8px; align-items: flex-start; color: var(--muted); font-size: 14px; margin-top: 8px; }
   .alert { border-color: var(--bad); color: #ffd1d1; margin-bottom: 14px; }
+  .warn { background: #2a2312; border: 1px solid #6b5520; color: #f3dca4; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin: 0 0 12px; }
+  #scanList { margin-top: 12px; display: grid; gap: 8px; }
+  .dev { display: flex; align-items: center; gap: 10px; background: #11161c; border: 1px solid var(--line); border-radius: 8px; padding: 10px; }
+  .dev.best { border-color: var(--ok); }
+  .dev .info { flex: 1; min-width: 0; }
+  .dev .nm { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dev .meta { color: var(--muted); font-size: 12px; }
+  .bar { height: 6px; border-radius: 3px; background: #2a313b; margin-top: 6px; overflow: hidden; }
+  .bar > span { display: block; height: 100%; background: var(--ok); }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 10px; background: #233041; color: #a9c8ef; margin-right: 4px; }
 </style>
 </head>
 <body>
@@ -65,15 +75,18 @@
     <section class="card">
       <h2><span class="dot" id="chDot"></span>2. M-Vave Chocolate</h2>
       <div class="state" id="chState">Not connected</div>
+      <p class="warn"><b>Important on iPhone:</b> if FootCtrl shows as <i>Connected</i> in iPhone Settings &rarr; Bluetooth, the iPhone is holding it and no app can find it. Tap &#9432; next to FootCtrl &rarr; <b>Forget This Device</b>, then switch the Chocolate off and on.</p>
       <div class="row">
         <button class="primary" id="chBle">Connect by Bluetooth</button>
+        <button id="chScan">Find my Chocolate</button>
         <button id="chAll">Show all devices</button>
         <button id="chUsb">Use USB cable</button>
         <button id="chDisconnect" disabled>Disconnect</button>
       </div>
       <p class="note">Unplug the Chocolate from USB, turn it on, tap Connect by Bluetooth and pick <b>FootCtrl</b>. If your phone asks to pair, tap Pair.</p>
       <p class="note">USB: plug the Chocolate into the same computer or Android phone (a USB-C hub lets you connect both pedals), close CubeSuite, then tap Use USB cable.</p>
-      <p class="note"><b>FootCtrl not in the list?</b> 1) Switch the Chocolate off and on. 2) Turn off Bluetooth on any laptop or other phone it was used with. 3) On iPhone, open Settings &rarr; Bluetooth: if FootCtrl is listed there, tap &#9432; &rarr; Forget This Device. 4) Try again, or tap Show all devices.</p>
+      <p class="note"><b>FootCtrl not in the list?</b> Tap <b>Find my Chocolate</b>, put the phone right on top of the Chocolate, and switch the Chocolate off and on. The device with the strongest signal that appears is your Chocolate - tap its Connect button.</p>
+      <div id="scanList"></div>
     </section>
   </div>
 
@@ -221,6 +234,10 @@ class BleMidiLink {
     const device = await navigator.bluetooth.requestDevice(acceptAll
       ? { acceptAllDevices: true, optionalServices: [MIDI_SVC] }
       : { filters, optionalServices: [MIDI_SVC] });
+    await this.useDevice(device);
+  }
+
+  async useDevice(device) {
     if (this.device && this.device !== device) this.disconnect();
     this.device = device;
     device.addEventListener('gattserverdisconnected', this._onDisconnect);
@@ -485,7 +502,7 @@ if (!navigator.bluetooth || embedded) {
   box.textContent = embedded
     ? 'You are viewing this inside the Claude app, which cannot connect to Bluetooth devices. Open this page in Google Chrome (computer or Android) or in the Bluefy app (iPhone).'
     : 'This browser cannot use Bluetooth devices. On iPhone, open this page in the free Bluefy app (Safari and Chrome on iPhone cannot use Bluetooth). On Android or a computer, use Google Chrome. Make sure Bluetooth is turned on.';
-  ['gpConnect', 'chBle', 'chAll'].forEach((id) => { $(id).disabled = true; });
+  ['gpConnect', 'chBle', 'chAll', 'chScan'].forEach((id) => { $(id).disabled = true; });
 }
 
 function explainChooserError(role, e, startedAt) {
@@ -525,6 +542,112 @@ $('chBle').addEventListener('click', async () => {
   const t0 = Date.now();
   try { await choc.choose(); } catch (e) { explainChooserError('Chocolate', e, t0); }
 });
+// ---------- "Find my Chocolate": scan nearby devices and rank them ----------
+let scanHandle = null;
+let scanTimer = null;
+let renderTimer = null;
+const seenDevices = new Map();
+const HID_SVC_SHORT = '1812';
+
+function devScore(e) {
+  let s = e.rssi || -110;
+  if (/foot|choc|m-?vave|sinco/i.test(e.name)) s += 1000;
+  if (e.uuids.some((u) => String(u).toLowerCase().startsWith('03b80e5a'))) s += 500;
+  if (e.uuids.some((u) => String(u).toLowerCase().includes(HID_SVC_SHORT))) s += 150;
+  if (/gp-?5|valeton/i.test(e.name)) s -= 2000;
+  if (e.isNew) s += 40; // showed up after scanning started (e.g. when the Chocolate was switched on)
+  return s;
+}
+
+function renderScan() {
+  renderTimer = null;
+  const box = $('scanList');
+  box.textContent = '';
+  const list = [...seenDevices.values()].sort((a, b) => devScore(b) - devScore(a)).slice(0, 8);
+  list.forEach((e, idx) => {
+    const row = document.createElement('div');
+    row.className = 'dev' + (idx === 0 ? ' best' : '');
+    const info = document.createElement('div'); info.className = 'info';
+    const nm = document.createElement('div'); nm.className = 'nm';
+    nm.textContent = (idx === 0 ? 'Most likely: ' : '') + (e.name || '(no name)');
+    const meta = document.createElement('div'); meta.className = 'meta';
+    const tags = [];
+    if (e.uuids.some((u) => String(u).toLowerCase().startsWith('03b80e5a'))) tags.push('MIDI');
+    if (e.uuids.some((u) => String(u).toLowerCase().includes(HID_SVC_SHORT))) tags.push('keyboard');
+    meta.textContent = `Signal ${e.rssi} dBm${tags.length ? ' - ' + tags.join(', ') : ''}${e.isNew ? ' - appeared after you started' : ''}`;
+    const bar = document.createElement('div'); bar.className = 'bar';
+    const fill = document.createElement('span'); fill.style.width = `${Math.max(5, Math.min(100, (e.rssi + 100) * 2))}%`;
+    bar.appendChild(fill);
+    info.append(nm, meta, bar);
+    const btn = document.createElement('button');
+    btn.textContent = 'Connect';
+    btn.addEventListener('click', () => connectScanned(e));
+    row.append(info, btn);
+    box.appendChild(row);
+  });
+  if (!list.length) box.textContent = 'Listening... switch the Chocolate off and on, right next to the phone.';
+}
+
+function onAdvertisement(ev) {
+  const d = ev.device;
+  const prev = seenDevices.get(d.id);
+  const e = prev || { device: d, firstSeen: Date.now(), isNew: Date.now() - scanStartedAt > 3000 };
+  e.name = ev.name || d.name || e.name || '';
+  if (typeof ev.rssi === 'number') e.rssi = ev.rssi;
+  e.uuids = Array.from(ev.uuids || e.uuids || []);
+  seenDevices.set(d.id, e);
+  if (!renderTimer) renderTimer = setTimeout(renderScan, 400);
+}
+
+let scanStartedAt = 0;
+async function startScan() {
+  if (scanHandle && scanHandle.active) { stopScan(); return; }
+  if (!navigator.bluetooth || !navigator.bluetooth.requestLEScan) {
+    setState('ch', 'bad', 'This browser cannot scan. Use Show all devices: open the list, then switch the Chocolate off and on - the entry that appears is the Chocolate.');
+    log('Chocolate: scanning is not supported in this browser');
+    return;
+  }
+  seenDevices.clear();
+  scanStartedAt = Date.now();
+  try {
+    scanHandle = await navigator.bluetooth.requestLEScan({ acceptAllAdvertisements: true, keepRepeatedDevices: true });
+  } catch (e) {
+    setState('ch', 'bad', `Scan could not start: ${e.message}`);
+    log(`Chocolate scan: ${e.name}: ${e.message}`);
+    return;
+  }
+  navigator.bluetooth.addEventListener('advertisementreceived', onAdvertisement);
+  $('chScan').textContent = 'Stop finding';
+  setState('ch', 'busy', 'Scanning for 40 s - hold the phone on top of the Chocolate and switch it off and on.');
+  log('Chocolate: scanning nearby Bluetooth devices...');
+  renderScan();
+  scanTimer = setTimeout(stopScan, 40000);
+}
+
+function stopScan() {
+  if (scanTimer) { clearTimeout(scanTimer); scanTimer = null; }
+  navigator.bluetooth && navigator.bluetooth.removeEventListener('advertisementreceived', onAdvertisement);
+  if (scanHandle && scanHandle.active) scanHandle.stop();
+  scanHandle = null;
+  $('chScan').textContent = 'Find my Chocolate';
+  if (!choc.connected && !usbInput) setState('ch', 'bad', seenDevices.size ? 'Scan stopped. Tap Connect next to the most likely device.' : 'Scan stopped - nothing found. Make sure the iPhone is not holding FootCtrl (see the yellow note).');
+}
+
+async function connectScanned(e) {
+  stopScan();
+  if (usbInput) { usbInput.onmidimessage = null; usbInput = null; }
+  log(`Chocolate: connecting to scanned device "${e.name || '(no name)'}" (${e.rssi} dBm)`);
+  try {
+    await choc.useDevice(e.device);
+    $('scanList').textContent = '';
+  } catch (err) {
+    log(`Chocolate: direct connect failed (${err.message}). Use Show all devices and pick the entry that appears when you switch the Chocolate on.`);
+    setState('ch', 'bad', 'Could not connect from the scan. Tap Show all devices, then switch the Chocolate off and on and pick the entry that appears.');
+  }
+}
+
+$('chScan').addEventListener('click', () => { keepAwake(); startScan(); });
+
 $('chAll').addEventListener('click', async () => {
   keepAwake();
   if (usbInput) { usbInput.onmidimessage = null; usbInput = null; }
