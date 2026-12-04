@@ -1,0 +1,460 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GP-5 Footswitch Bridge</title>
+<style>
+  :root {
+    --bg: #0f1216; --panel: #181d24; --line: #2a313b; --text: #e8ecf1; --muted: #9aa4b2;
+    --ok: #3ccf8e; --warn: #f2b84b; --bad: #ef5a5a; --accent: #5aa9ef;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 900px; margin: 0 auto; padding: 28px 20px 48px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 22px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 720px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 16px; }
+  .card h2 { font-size: 15px; margin: 0 0 10px; display: flex; align-items: center; gap: 10px; }
+  .dot { width: 12px; height: 12px; border-radius: 50%; background: var(--bad); flex: none; }
+  .dot.ok { background: var(--ok); }
+  .dot.busy { background: var(--warn); }
+  .state { color: var(--muted); font-size: 14px; min-height: 21px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; }
+  button { font: inherit; font-size: 15px; padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: #222a34; color: var(--text); cursor: pointer; }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #07121d; font-weight: 600; }
+  button:disabled { opacity: .45; cursor: default; }
+  .note { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+  .big { margin-top: 14px; text-align: center; padding: 22px 16px; }
+  .big .label { color: var(--muted); font-size: 13px; text-transform: uppercase; letter-spacing: .06em; }
+  .big .value { font-size: 46px; font-weight: 700; margin-top: 4px; min-height: 66px; }
+  .big .value.pulse { animation: pulse .5s ease-out; }
+  @keyframes pulse { from { color: var(--ok); } to { color: var(--text); } }
+  .tests { margin-top: 14px; }
+  .tests button { min-width: 96px; }
+  details { margin-top: 14px; }
+  summary { cursor: pointer; color: var(--muted); }
+  #log { margin-top: 10px; height: 240px; overflow: auto; background: #0b0e12; border: 1px solid var(--line); border-radius: 8px; padding: 10px; font: 12px/1.5 ui-monospace, Consolas, monospace; color: #c7d0db; white-space: pre-wrap; }
+  label.chk { display: flex; gap: 8px; align-items: flex-start; color: var(--muted); font-size: 14px; margin-top: 8px; }
+  .alert { border-color: var(--bad); color: #ffd1d1; margin-bottom: 14px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>GP-5 Footswitch Bridge</h1>
+  <p class="sub">Passes your M-Vave Chocolate's switch presses to the Valeton GP-5 through this phone or computer. Keep this page open and the screen on while you play. On iPhone, open this page in the Bluefy app.</p>
+
+  <div class="card alert" id="unsupported" hidden></div>
+
+  <div class="grid">
+    <section class="card">
+      <h2><span class="dot" id="gpDot"></span>1. Valeton GP-5</h2>
+      <div class="state" id="gpState">Not connected</div>
+      <div class="row">
+        <button class="primary" id="gpConnect">Connect GP-5</button>
+        <button id="gpDisconnect" disabled>Disconnect</button>
+      </div>
+      <p class="note">On the GP-5, hold PARA until the Bluetooth icon blinks. Then click Connect GP-5 and pick the GP-5 in Chrome's list (not FootCtrl).</p>
+    </section>
+
+    <section class="card">
+      <h2><span class="dot" id="chDot"></span>2. M-Vave Chocolate</h2>
+      <div class="state" id="chState">Not connected</div>
+      <div class="row">
+        <button class="primary" id="chBle">Connect by Bluetooth</button>
+        <button id="chUsb">Use USB cable</button>
+        <button id="chDisconnect" disabled>Disconnect</button>
+      </div>
+      <p class="note">Bluetooth: unplug the Chocolate, turn it on, tap Connect by Bluetooth and pick <b>FootCtrl</b>. If FootCtrl isn't in the list, make sure no other phone or computer is connected to it. USB cable works on computers only (close CubeSuite first).</p>
+    </section>
+  </div>
+
+  <section class="card big">
+    <div class="label">Last sent to GP-5</div>
+    <div class="value" id="last">&mdash;</div>
+    <div class="note" id="lastDetail">Press a switch on the Chocolate</div>
+  </section>
+
+  <section class="card tests">
+    <h2>Test the GP-5 link without the Chocolate</h2>
+    <div class="row" id="testRow"></div>
+    <p class="note">If these change the GP-5's preset, the GP-5 side works.</p>
+  </section>
+
+  <details>
+    <summary>Activity log and advanced options</summary>
+    <label class="chk"><input type="checkbox" id="optSync" checked> Send the GP-5 hello message when it connects</label>
+    <label class="chk"><input type="checkbox" id="optTs"> Add a BLE-MIDI timestamp before F7 (try this only if presses are logged as sent but the GP-5 doesn't react)</label>
+    <div id="log"></div>
+  </details>
+</main>
+
+<script>
+'use strict';
+
+// Standard Bluetooth LE MIDI service and characteristic (used by both the GP-5 and the Chocolate).
+const MIDI_SVC = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
+const MIDI_CHR = '7772e5db-3868-4112-a1a9-f2669d106bf3';
+
+// GP-5 hello / sync request (community gp5-wc project, without its 0x80 0x80 BLE header).
+const GP5_HELLO = 'F0000E00010000000201020400F7';
+
+// GP-5 "select preset" SysEx for presets 0-3 (same codes stored on Chocolate switches A-D).
+const TEST_PRESETS = [
+  'F0060C000100000006010104030000000000000000F7',
+  'F0070A000100000006010104030001000000000000F7',
+  'F00400000100000006010104030002000000000000F7',
+  'F00506000100000006010104030003000000000000F7',
+];
+const EFFECT_NAMES = ['NR', 'PRE', 'DST', 'AMP', 'CAB', 'EQ', 'MOD', 'DLY', 'RVB', 'NS'];
+const OWNER_NAME = '';
+
+const $ = (id) => document.getElementById(id);
+const hexToBytes = (h) => new Uint8Array(h.replace(/\s+/g, '').match(/../g).map((x) => parseInt(x, 16)));
+const toHex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0').toUpperCase()).join(' ');
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function log(msg) {
+  const el = $('log');
+  el.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  el.scrollTop = el.scrollHeight;
+}
+
+function setState(which, state, text) {
+  $(which + 'Dot').className = 'dot' + (state === 'ok' ? ' ok' : state === 'busy' ? ' busy' : '');
+  $(which + 'State').textContent = text;
+}
+
+function describe(msg) {
+  if (msg[0] === 0xF0 && msg.length >= 15 && msg[8] === 0x06 && msg[11] === 0x04 && msg[12] === 0x03) {
+    return `Preset ${msg[13] * 16 + msg[14]}`;
+  }
+  if (msg[0] === 0xF0 && msg.length >= 23 && msg[8] === 0x0A && msg[11] === 0x04 && msg[12] === 0x09) {
+    const fx = EFFECT_NAMES[msg[13] * 16 + msg[14]] || 'Effect';
+    return `${fx} ${msg[21] * 16 + msg[22] ? 'on' : 'off'}`;
+  }
+  if (msg[0] === 0xF0) return 'SysEx message';
+  const type = msg[0] & 0xF0;
+  if (type === 0xB0) return `CC ${msg[1]} = ${msg[2]}`;
+  if (type === 0xC0) return `Program change ${msg[1]}`;
+  if (type === 0x90) return `Note ${msg[1]}`;
+  return 'MIDI message';
+}
+
+function showLast(msg) {
+  const v = $('last');
+  v.textContent = describe(msg);
+  v.classList.remove('pulse'); void v.offsetWidth; v.classList.add('pulse');
+  $('lastDetail').textContent = toHex(msg);
+}
+
+// ---------- Bluetooth MIDI parser (for the Chocolate's notifications) ----------
+function makeBleMidiParser(onMessage) {
+  let sysex = null;
+  let running = 0;
+  const dataLen = (s) => ((s & 0xF0) === 0xC0 || (s & 0xF0) === 0xD0) ? 1 : 2;
+
+  function readChannel(data, i) {
+    const n = dataLen(running);
+    const msg = [running];
+    while (msg.length <= n && i < data.length && !(data[i] & 0x80)) msg.push(data[i++]);
+    if (msg.length === n + 1) onMessage(new Uint8Array(msg));
+    return i;
+  }
+
+  return function parse(data) {
+    if (data.length < 2 || !(data[0] & 0x80)) return; // not a BLE MIDI packet
+    let i = 1; // skip header byte
+    while (i < data.length) {
+      const b = data[i];
+      if (sysex) {
+        if (b === 0xF7) { sysex.push(0xF7); onMessage(new Uint8Array(sysex)); sysex = null; i++; continue; }
+        if (b & 0x80) {
+          if (i + 1 < data.length && data[i + 1] === 0xF7) { sysex.push(0xF7); onMessage(new Uint8Array(sysex)); sysex = null; i += 2; continue; }
+          i++; continue; // timestamp or real-time byte inside SysEx
+        }
+        sysex.push(b); i++; continue;
+      }
+      if (b & 0x80) { // timestamp
+        i++;
+        if (i >= data.length) break;
+        const s = data[i];
+        if (s & 0x80) {
+          i++;
+          if (s === 0xF0) { sysex = [0xF0]; continue; }
+          if (s >= 0xF0) continue; // system common / real-time: ignore
+          running = s;
+        }
+        if (!running) { i++; continue; }
+        i = readChannel(data, i);
+        continue;
+      }
+      // data byte with no timestamp: running status
+      if (running) i = readChannel(data, i); else i++;
+    }
+  };
+}
+
+// ---------- Generic Bluetooth LE MIDI connection with auto-reconnect ----------
+class BleMidiLink {
+  constructor(role, namePrefixes, onStatus, onPacket, onConnected) {
+    this.role = role; this.namePrefixes = namePrefixes;
+    this.onStatus = onStatus; this.onPacket = onPacket; this.onConnected = onConnected;
+    this.device = null; this.chr = null; this.want = false; this.reconnecting = false;
+    this._onNotify = (e) => {
+      const v = e.target.value;
+      this.onPacket(new Uint8Array(v.buffer, v.byteOffset, v.byteLength));
+    };
+    this._onDisconnect = () => this._handleDisconnect();
+  }
+
+  async choose() {
+    const filters = [{ services: [MIDI_SVC] }].concat(this.namePrefixes.map((p) => ({ namePrefix: p })));
+    const device = await navigator.bluetooth.requestDevice({ filters, optionalServices: [MIDI_SVC] });
+    if (this.device && this.device !== device) this.disconnect();
+    this.device = device;
+    device.addEventListener('gattserverdisconnected', this._onDisconnect);
+    this.want = true;
+    await this._connect();
+  }
+
+  async _connect() {
+    const name = this.device.name || 'device';
+    this.onStatus('busy', `Connecting to ${name}...`);
+    let lastErr;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      try {
+        const server = await this.device.gatt.connect();
+        const svc = await server.getPrimaryService(MIDI_SVC);
+        const chr = await svc.getCharacteristic(MIDI_CHR);
+        chr.addEventListener('characteristicvaluechanged', this._onNotify);
+        await chr.startNotifications();
+        this.chr = chr;
+        this.onStatus('ok', `Connected to ${name}`);
+        log(`${this.role}: connected to "${name}"`);
+        if (this.onConnected) await this.onConnected(this);
+        return;
+      } catch (e) {
+        lastErr = e;
+        log(`${this.role}: connect attempt ${attempt} failed: ${e.message}`);
+        await sleep(800 * attempt);
+      }
+    }
+    this.chr = null;
+    this.onStatus('bad', `Could not connect to ${name}: ${lastErr ? lastErr.message : 'unknown error'}`);
+    throw lastErr;
+  }
+
+  async _handleDisconnect() {
+    this.chr = null;
+    if (!this.want) { this.onStatus('bad', 'Not connected'); return; }
+    if (this.reconnecting) return;
+    this.reconnecting = true;
+    log(`${this.role}: connection lost, reconnecting...`);
+    let delay = 1000;
+    while (this.want && this.device && !this.device.gatt.connected) {
+      this.onStatus('busy', 'Connection lost - reconnecting...');
+      try { await this._connect(); break; } catch (e) { /* keep trying */ }
+      await sleep(delay);
+      delay = Math.min(delay * 2, 8000);
+    }
+    this.reconnecting = false;
+  }
+
+  disconnect() {
+    this.want = false;
+    if (this.device) {
+      this.device.removeEventListener('gattserverdisconnected', this._onDisconnect);
+      if (this.device.gatt.connected) this.device.gatt.disconnect();
+    }
+    this.chr = null;
+    this.onStatus('bad', 'Not connected');
+  }
+
+  get connected() { return !!(this.chr && this.device && this.device.gatt.connected); }
+}
+
+// ---------- GP-5 side ----------
+let writeQueue = Promise.resolve();
+function enqueue(fn) { const p = writeQueue.then(fn); writeQueue = p.catch(() => {}); return p; }
+
+const gp5 = new BleMidiLink('GP-5', ['GP', 'Valeton', 'VALETON'],
+  (s, t) => { setState('gp', s, t); $('gpDisconnect').disabled = s === 'bad'; },
+  (pkt) => log(`GP-5 replied (${pkt.length} bytes)`),
+  async (link) => {
+    if (/foot|chocolate|m-?vave/i.test(link.device.name || '')) {
+      log('That looks like the Chocolate, not the GP-5. Click Connect GP-5 again and pick the GP-5.');
+      link.disconnect();
+      setState('gp', 'bad', 'Wrong device picked - choose the GP-5, not FootCtrl');
+      return;
+    }
+    if ($('optSync').checked) await sendToGp5(hexToBytes(GP5_HELLO), { quiet: true });
+    const v = $('last');
+    v.textContent = OWNER_NAME ? `Hi, ${OWNER_NAME}` : 'Ready';
+    v.classList.remove('pulse'); void v.offsetWidth; v.classList.add('pulse');
+    $('lastDetail').textContent = 'GP-5 connected - ready to play';
+    log('GP-5 connected - ready to play');
+  });
+
+function framePacket(msg) {
+  if (msg[0] === 0xF0 && $('optTs').checked) {
+    const p = new Uint8Array(msg.length + 3);
+    p[0] = 0x80; p[1] = 0x80; p.set(msg.subarray(0, msg.length - 1), 2);
+    p[p.length - 2] = 0x80; p[p.length - 1] = 0xF7;
+    return p;
+  }
+  const p = new Uint8Array(msg.length + 2);
+  p[0] = 0x80; p[1] = 0x80; p.set(msg, 2);
+  return p;
+}
+
+async function writeRaw(chr, pkt) {
+  if (chr.writeValueWithoutResponse) {
+    try { await chr.writeValueWithoutResponse(pkt); return; } catch (e) { /* fall through */ }
+  }
+  if (chr.writeValueWithResponse) { await chr.writeValueWithResponse(pkt); return; }
+  await chr.writeValue(pkt);
+}
+
+async function writeChunked(chr, pkt) {
+  // Split into 20-byte BLE MIDI packets: first keeps header+timestamp, the rest start with a header byte.
+  const first = pkt.subarray(0, 20);
+  await writeRaw(chr, first);
+  for (let i = 20; i < pkt.length; i += 19) {
+    const part = pkt.subarray(i, i + 19);
+    const p = new Uint8Array(part.length + 1);
+    p[0] = 0x80; p.set(part, 1);
+    await writeRaw(chr, p);
+  }
+}
+
+function sendToGp5(msg, opts = {}) {
+  if (!gp5.connected) {
+    if (!opts.quiet) log(`Not sent (GP-5 not connected): ${describe(msg)}`);
+    return Promise.resolve(false);
+  }
+  const pkt = framePacket(msg);
+  return enqueue(async () => {
+    try {
+      await writeRaw(gp5.chr, pkt);
+    } catch (e1) {
+      log(`Single write failed (${e1.message}); retrying in smaller packets`);
+      try { await writeChunked(gp5.chr, pkt); } catch (e2) { log(`Send failed: ${e2.message}`); return false; }
+    }
+    if (!opts.quiet) showLast(msg);
+    log(`-> GP-5: ${describe(msg)}  [${toHex(pkt)}]`);
+    return true;
+  });
+}
+
+// ---------- Chocolate side ----------
+function fromChocolate(msg) {
+  if (msg[0] >= 0xF8) return; // clock / active sensing
+  log(`Chocolate pressed: ${describe(msg)}`);
+  sendToGp5(msg);
+}
+
+const parser = makeBleMidiParser(fromChocolate);
+let usbInput = null;
+
+const choc = new BleMidiLink('Chocolate', ['Foot', 'FOOT', 'Chocolate'],
+  (s, t) => { setState('ch', s, t); $('chDisconnect').disabled = s === 'bad' && !usbInput; },
+  (pkt) => parser(pkt),
+  async (link) => {
+    if (/gp-?5|valeton/i.test(link.device.name || '')) {
+      log('That looks like the GP-5, not the Chocolate. Click Connect by Bluetooth again and pick FootCtrl.');
+      link.disconnect();
+      setState('ch', 'bad', 'Wrong device picked - choose FootCtrl, not the GP-5');
+    }
+  });
+
+async function useUsb() {
+  if (!navigator.requestMIDIAccess) { setState('ch', 'bad', 'This browser has no Web MIDI - use Chrome or Edge'); return; }
+  setState('ch', 'busy', 'Looking for the Chocolate on USB...');
+  let access;
+  try { access = await navigator.requestMIDIAccess({ sysex: true }); }
+  catch (e) { setState('ch', 'bad', `MIDI access was blocked: ${e.message}`); return; }
+  const inputs = [...access.inputs.values()];
+  log(`USB MIDI inputs: ${inputs.map((i) => `"${i.name}"`).join(', ') || 'none'}`);
+  const pick = inputs.find((i) => /usb-?midi|footctrl|chocolate|m-?vave/i.test(i.name)) || (inputs.length === 1 ? inputs[0] : null);
+  if (!pick) { setState('ch', 'bad', 'Chocolate not found on USB. Plug it in, close CubeSuite, and try again.'); return; }
+  if (usbInput) usbInput.onmidimessage = null;
+  choc.disconnect();
+  usbInput = pick;
+  usbInput.onmidimessage = (e) => fromChocolate(e.data);
+  access.onstatechange = (e) => {
+    if (e.port === usbInput && e.port.state === 'disconnected') setState('ch', 'bad', 'USB cable unplugged');
+    if (e.port === usbInput && e.port.state === 'connected') setState('ch', 'ok', `Connected by USB ("${usbInput.name}")`);
+  };
+  setState('ch', 'ok', `Connected by USB ("${pick.name}")`);
+  $('chDisconnect').disabled = false;
+  log(`Chocolate: listening on USB input "${pick.name}"`);
+}
+
+// ---------- Keep the laptop awake while the page is open ----------
+let wakeLock = null;
+async function keepAwake() {
+  try { if ('wakeLock' in navigator && !wakeLock) { wakeLock = await navigator.wakeLock.request('screen'); wakeLock.addEventListener('release', () => { wakeLock = null; }); } }
+  catch (e) { /* not critical */ }
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
+
+// ---------- Wire up the page ----------
+const embedded = /Electron|Claude\//.test(navigator.userAgent);
+if (!navigator.bluetooth || embedded) {
+  const box = $('unsupported');
+  box.hidden = false;
+  box.textContent = embedded
+    ? 'You are viewing this inside the Claude app, which cannot connect to Bluetooth devices. Open this page in Google Chrome (computer or Android) or in the Bluefy app (iPhone).'
+    : 'This browser cannot use Bluetooth devices. On iPhone, open this page in the free Bluefy app (Safari and Chrome on iPhone cannot use Bluetooth). On Android or a computer, use Google Chrome. Make sure Bluetooth is turned on.';
+  ['gpConnect', 'chBle'].forEach((id) => { $(id).disabled = true; });
+}
+
+function explainChooserError(role, e, startedAt) {
+  if (e.name === 'NotFoundError') {
+    if (Date.now() - startedAt < 400) {
+      log(`${role}: no device list appeared. Make sure this page is open in Google Chrome and the laptop's Bluetooth is on.`);
+    } else {
+      log(`${role}: no device chosen. If it wasn't in the list, check its Bluetooth is on and blinking, then try again.`);
+    }
+  } else {
+    log(`${role}: ${e.message}`);
+  }
+}
+
+$('gpConnect').addEventListener('click', async () => {
+  keepAwake();
+  const t0 = Date.now();
+  try { await gp5.choose(); } catch (e) { explainChooserError('GP-5', e, t0); }
+});
+$('gpDisconnect').addEventListener('click', () => gp5.disconnect());
+
+$('chBle').addEventListener('click', async () => {
+  keepAwake();
+  if (usbInput) { usbInput.onmidimessage = null; usbInput = null; }
+  const t0 = Date.now();
+  try { await choc.choose(); } catch (e) { explainChooserError('Chocolate', e, t0); }
+});
+$('chUsb').addEventListener('click', () => { keepAwake(); useUsb(); });
+$('chDisconnect').addEventListener('click', () => {
+  if (usbInput) { usbInput.onmidimessage = null; usbInput = null; }
+  choc.disconnect();
+});
+
+TEST_PRESETS.forEach((hex, n) => {
+  const b = document.createElement('button');
+  b.textContent = `Preset ${n}`;
+  b.addEventListener('click', async () => {
+    const ok = await sendToGp5(hexToBytes(hex));
+    if (!ok && !gp5.connected) setState('gp', 'bad', 'Connect the GP-5 first');
+  });
+  $('testRow').appendChild(b);
+});
+
+log('Bridge ready. Step 1: connect the GP-5. Step 2: connect the Chocolate.');
+</script>
+</body>
+</html>
