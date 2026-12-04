@@ -55,9 +55,11 @@
       <div class="state" id="gpState">Not connected</div>
       <div class="row">
         <button class="primary" id="gpConnect">Connect GP-5</button>
+        <button id="gpUsb">Use USB cable</button>
         <button id="gpDisconnect" disabled>Disconnect</button>
       </div>
-      <p class="note">On the GP-5, hold PARA until the Bluetooth icon blinks. Then click Connect GP-5 and pick the GP-5 in Chrome's list (not FootCtrl).</p>
+      <p class="note">Bluetooth: on the GP-5, hold PARA until the Bluetooth icon blinks. Then tap Connect GP-5 and pick the GP-5 in the list (not FootCtrl).</p>
+      <p class="note">USB: plug the GP-5's USB-C port into this computer, or into an Android phone with a USB-C OTG adapter or hub, then tap Use USB cable. (iPhone browsers can't use USB MIDI.)</p>
     </section>
 
     <section class="card">
@@ -70,6 +72,7 @@
         <button id="chDisconnect" disabled>Disconnect</button>
       </div>
       <p class="note">Unplug the Chocolate from USB, turn it on, tap Connect by Bluetooth and pick <b>FootCtrl</b>. If your phone asks to pair, tap Pair.</p>
+      <p class="note">USB: plug the Chocolate into the same computer or Android phone (a USB-C hub lets you connect both pedals), close CubeSuite, then tap Use USB cable.</p>
       <p class="note"><b>FootCtrl not in the list?</b> 1) Switch the Chocolate off and on. 2) Turn off Bluetooth on any laptop or other phone it was used with. 3) On iPhone, open Settings &rarr; Bluetooth: if FootCtrl is listed there, tap &#9432; &rarr; Forget This Device. 4) Try again, or tap Show all devices.</p>
     </section>
   </div>
@@ -296,12 +299,67 @@ const gp5 = new BleMidiLink('GP-5', ['GP', 'Valeton', 'VALETON'],
       return;
     }
     if ($('optSync').checked) await sendToGp5(hexToBytes(GP5_HELLO), { quiet: true });
-    const v = $('last');
-    v.textContent = OWNER_NAME ? `Hi, ${OWNER_NAME}` : 'Ready';
-    v.classList.remove('pulse'); void v.offsetWidth; v.classList.add('pulse');
-    $('lastDetail').textContent = 'GP-5 connected - ready to play';
-    log('GP-5 connected - ready to play');
+    greet();
   });
+
+function greet() {
+  const v = $('last');
+  v.textContent = OWNER_NAME ? `Hi, ${OWNER_NAME}` : 'Ready';
+  v.classList.remove('pulse'); void v.offsetWidth; v.classList.add('pulse');
+  $('lastDetail').textContent = 'GP-5 connected - ready to play';
+  log('GP-5 connected - ready to play');
+}
+
+// ---------- USB MIDI (computer or Android phone) ----------
+const GP5_PORT = /gp-?5|valeton/i;
+const CHOC_PORT = /usb-?midi|footctrl|chocolate|m-?vave/i;
+const SYSTEM_PORT = /microsoft|wavetable|midi through/i;
+let midiAccess = null;
+let gpUsbOut = null;
+
+async function getMidiAccess() {
+  if (!navigator.requestMIDIAccess) {
+    throw new Error('This browser has no USB MIDI support. Use Chrome on a computer or Android phone (iPhone browsers cannot use USB MIDI).');
+  }
+  if (!midiAccess) {
+    midiAccess = await navigator.requestMIDIAccess({ sysex: true });
+    midiAccess.onstatechange = (e) => {
+      if (usbInput && e.port.id === usbInput.id) {
+        if (e.port.state === 'disconnected') setState('ch', 'bad', 'Chocolate USB cable unplugged');
+        else setState('ch', 'ok', `Connected by USB ("${e.port.name}")`);
+      }
+      if (gpUsbOut && e.port.id === gpUsbOut.id) {
+        if (e.port.state === 'disconnected') setState('gp', 'bad', 'GP-5 USB cable unplugged');
+        else setState('gp', 'ok', `Connected by USB ("${e.port.name}")`);
+      }
+    };
+  }
+  return midiAccess;
+}
+
+async function useGpUsb() {
+  setState('gp', 'busy', 'Looking for the GP-5 on USB...');
+  let access;
+  try { access = await getMidiAccess(); } catch (e) { setState('gp', 'bad', e.message); log(`GP-5 USB: ${e.message}`); return; }
+  const outs = [...access.outputs.values()];
+  log(`USB MIDI outputs: ${outs.map((o) => `"${o.name}"`).join(', ') || 'none'}`);
+  const pick = outs.find((o) => GP5_PORT.test(o.name))
+    || outs.find((o) => !CHOC_PORT.test(o.name) && !SYSTEM_PORT.test(o.name));
+  if (!pick) {
+    setState('gp', 'bad', 'GP-5 not found on USB. Plug in its USB-C cable, turn it on, close the Valeton editor, and try again.');
+    return;
+  }
+  if (gp5.device) gp5.disconnect();
+  gpUsbOut = pick;
+  try { if (pick.open) await pick.open(); } catch (e) { /* some browsers open on first send */ }
+  setState('gp', 'ok', `Connected by USB ("${pick.name}")`);
+  $('gpDisconnect').disabled = false;
+  log(`GP-5: sending on USB output "${pick.name}"`);
+  if ($('optSync').checked) await sendToGp5(hexToBytes(GP5_HELLO), { quiet: true });
+  greet();
+}
+
+function gpReady() { return !!gpUsbOut || gp5.connected; }
 
 function framePacket(msg) {
   if (msg[0] === 0xF0 && $('optTs').checked) {
@@ -336,6 +394,13 @@ async function writeChunked(chr, pkt) {
 }
 
 function sendToGp5(msg, opts = {}) {
+  if (gpUsbOut) {
+    try { gpUsbOut.send(Array.from(msg)); }
+    catch (e) { log(`USB send failed: ${e.message}`); return Promise.resolve(false); }
+    if (!opts.quiet) showLast(msg);
+    log(`-> GP-5 (USB): ${describe(msg)}  [${toHex(msg)}]`);
+    return Promise.resolve(true);
+  }
   if (!gp5.connected) {
     if (!opts.quiet) log(`Not sent (GP-5 not connected): ${describe(msg)}`);
     return Promise.resolve(false);
@@ -386,23 +451,19 @@ const choc = new BleMidiLink('Chocolate', ['Foot', 'FOOT', 'Chocolate'],
   });
 
 async function useUsb() {
-  if (!navigator.requestMIDIAccess) { setState('ch', 'bad', 'This browser has no Web MIDI - use Chrome or Edge'); return; }
   setState('ch', 'busy', 'Looking for the Chocolate on USB...');
   let access;
-  try { access = await navigator.requestMIDIAccess({ sysex: true }); }
-  catch (e) { setState('ch', 'bad', `MIDI access was blocked: ${e.message}`); return; }
+  try { access = await getMidiAccess(); }
+  catch (e) { setState('ch', 'bad', e.message); log(`Chocolate USB: ${e.message}`); return; }
   const inputs = [...access.inputs.values()];
   log(`USB MIDI inputs: ${inputs.map((i) => `"${i.name}"`).join(', ') || 'none'}`);
-  const pick = inputs.find((i) => /usb-?midi|footctrl|chocolate|m-?vave/i.test(i.name)) || (inputs.length === 1 ? inputs[0] : null);
-  if (!pick) { setState('ch', 'bad', 'Chocolate not found on USB. Plug it in, close CubeSuite, and try again.'); return; }
+  const candidates = inputs.filter((i) => !GP5_PORT.test(i.name) && !SYSTEM_PORT.test(i.name));
+  const pick = candidates.find((i) => CHOC_PORT.test(i.name)) || (candidates.length === 1 ? candidates[0] : null);
+  if (!pick) { setState('ch', 'bad', 'Chocolate not found on USB. Plug it in, turn it on, close CubeSuite, and try again.'); return; }
   if (usbInput) usbInput.onmidimessage = null;
-  choc.disconnect();
+  if (choc.device) choc.disconnect();
   usbInput = pick;
   usbInput.onmidimessage = (e) => fromChocolate(e.data);
-  access.onstatechange = (e) => {
-    if (e.port === usbInput && e.port.state === 'disconnected') setState('ch', 'bad', 'USB cable unplugged');
-    if (e.port === usbInput && e.port.state === 'connected') setState('ch', 'ok', `Connected by USB ("${usbInput.name}")`);
-  };
   setState('ch', 'ok', `Connected by USB ("${pick.name}")`);
   $('chDisconnect').disabled = false;
   log(`Chocolate: listening on USB input "${pick.name}"`);
@@ -442,16 +503,21 @@ function explainChooserError(role, e, startedAt) {
     msg = `${e.name}: ${e.message}`;
   }
   log(`${role}: ${msg}`);
-  const linked = key === 'gp' ? gp5.connected : (choc.connected || !!usbInput);
+  const linked = key === 'gp' ? gpReady() : (choc.connected || !!usbInput);
   if (!linked) setState(key, 'bad', msg);
 }
 
 $('gpConnect').addEventListener('click', async () => {
   keepAwake();
   const t0 = Date.now();
+  gpUsbOut = null;
   try { await gp5.choose(); } catch (e) { explainChooserError('GP-5', e, t0); }
 });
-$('gpDisconnect').addEventListener('click', () => gp5.disconnect());
+$('gpUsb').addEventListener('click', () => { keepAwake(); useGpUsb(); });
+$('gpDisconnect').addEventListener('click', () => {
+  gpUsbOut = null;
+  gp5.disconnect();
+});
 
 $('chBle').addEventListener('click', async () => {
   keepAwake();
@@ -477,7 +543,7 @@ TEST_PRESETS.forEach((hex, n) => {
   b.textContent = `Preset ${n}`;
   b.addEventListener('click', async () => {
     const ok = await sendToGp5(hexToBytes(hex));
-    if (!ok && !gp5.connected) setState('gp', 'bad', 'Connect the GP-5 first');
+    if (!ok && !gpReady()) setState('gp', 'bad', 'Connect the GP-5 first');
   });
   $('testRow').appendChild(b);
 });
