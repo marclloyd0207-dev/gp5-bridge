@@ -65,10 +65,12 @@
       <div class="state" id="chState">Not connected</div>
       <div class="row">
         <button class="primary" id="chBle">Connect by Bluetooth</button>
+        <button id="chAll">Show all devices</button>
         <button id="chUsb">Use USB cable</button>
         <button id="chDisconnect" disabled>Disconnect</button>
       </div>
-      <p class="note">Bluetooth: unplug the Chocolate, turn it on, tap Connect by Bluetooth and pick <b>FootCtrl</b>. If FootCtrl isn't in the list, make sure no other phone or computer is connected to it. USB cable works on computers only (close CubeSuite first).</p>
+      <p class="note">Unplug the Chocolate from USB, turn it on, tap Connect by Bluetooth and pick <b>FootCtrl</b>. If your phone asks to pair, tap Pair.</p>
+      <p class="note"><b>FootCtrl not in the list?</b> 1) Switch the Chocolate off and on. 2) Turn off Bluetooth on any laptop or other phone it was used with. 3) On iPhone, open Settings &rarr; Bluetooth: if FootCtrl is listed there, tap &#9432; &rarr; Forget This Device. 4) Try again, or tap Show all devices.</p>
     </section>
   </div>
 
@@ -84,7 +86,7 @@
     <p class="note">If these change the GP-5's preset, the GP-5 side works.</p>
   </section>
 
-  <details>
+  <details open>
     <summary>Activity log and advanced options</summary>
     <label class="chk"><input type="checkbox" id="optSync" checked> Send the GP-5 hello message when it connects</label>
     <label class="chk"><input type="checkbox" id="optTs"> Add a BLE-MIDI timestamp before F7 (try this only if presses are logged as sent but the GP-5 doesn't react)</label>
@@ -211,9 +213,11 @@ class BleMidiLink {
     this._onDisconnect = () => this._handleDisconnect();
   }
 
-  async choose() {
+  async choose(acceptAll = false) {
     const filters = [{ services: [MIDI_SVC] }].concat(this.namePrefixes.map((p) => ({ namePrefix: p })));
-    const device = await navigator.bluetooth.requestDevice({ filters, optionalServices: [MIDI_SVC] });
+    const device = await navigator.bluetooth.requestDevice(acceptAll
+      ? { acceptAllDevices: true, optionalServices: [MIDI_SVC] }
+      : { filters, optionalServices: [MIDI_SVC] });
     if (this.device && this.device !== device) this.disconnect();
     this.device = device;
     device.addEventListener('gattserverdisconnected', this._onDisconnect);
@@ -368,7 +372,17 @@ const choc = new BleMidiLink('Chocolate', ['Foot', 'FOOT', 'Chocolate'],
       log('That looks like the GP-5, not the Chocolate. Click Connect by Bluetooth again and pick FootCtrl.');
       link.disconnect();
       setState('ch', 'bad', 'Wrong device picked - choose FootCtrl, not the GP-5');
+      return;
     }
+    // Some phone browsers can only hold one Bluetooth device at a time: warn if the GP-5 dropped.
+    const gpWasConnected = !!(gp5.want && gp5.device);
+    setTimeout(() => {
+      if (gpWasConnected && !gp5.connected) {
+        const msg = 'The GP-5 disconnected when the Chocolate connected. This browser may only allow one Bluetooth device at a time.';
+        log(msg);
+        setState('gp', 'bad', msg);
+      }
+    }, 2500);
   });
 
 async function useUsb() {
@@ -410,19 +424,26 @@ if (!navigator.bluetooth || embedded) {
   box.textContent = embedded
     ? 'You are viewing this inside the Claude app, which cannot connect to Bluetooth devices. Open this page in Google Chrome (computer or Android) or in the Bluefy app (iPhone).'
     : 'This browser cannot use Bluetooth devices. On iPhone, open this page in the free Bluefy app (Safari and Chrome on iPhone cannot use Bluetooth). On Android or a computer, use Google Chrome. Make sure Bluetooth is turned on.';
-  ['gpConnect', 'chBle'].forEach((id) => { $(id).disabled = true; });
+  ['gpConnect', 'chBle', 'chAll'].forEach((id) => { $(id).disabled = true; });
 }
 
 function explainChooserError(role, e, startedAt) {
+  const key = role === 'GP-5' ? 'gp' : 'ch';
+  let msg;
   if (e.name === 'NotFoundError') {
     if (Date.now() - startedAt < 400) {
-      log(`${role}: no device list appeared. Make sure this page is open in Google Chrome and the laptop's Bluetooth is on.`);
+      msg = 'No device list appeared. Open this page in Bluefy (iPhone) or Chrome, and turn Bluetooth on.';
+    } else if (key === 'ch') {
+      msg = 'FootCtrl was not chosen. If it was not in the list, follow the tips below, then try again.';
     } else {
-      log(`${role}: no device chosen. If it wasn't in the list, check its Bluetooth is on and blinking, then try again.`);
+      msg = 'GP-5 was not chosen. Hold PARA until the Bluetooth icon blinks, then try again.';
     }
   } else {
-    log(`${role}: ${e.message}`);
+    msg = `${e.name}: ${e.message}`;
   }
+  log(`${role}: ${msg}`);
+  const linked = key === 'gp' ? gp5.connected : (choc.connected || !!usbInput);
+  if (!linked) setState(key, 'bad', msg);
 }
 
 $('gpConnect').addEventListener('click', async () => {
@@ -437,6 +458,13 @@ $('chBle').addEventListener('click', async () => {
   if (usbInput) { usbInput.onmidimessage = null; usbInput = null; }
   const t0 = Date.now();
   try { await choc.choose(); } catch (e) { explainChooserError('Chocolate', e, t0); }
+});
+$('chAll').addEventListener('click', async () => {
+  keepAwake();
+  if (usbInput) { usbInput.onmidimessage = null; usbInput = null; }
+  log('Chocolate: showing every nearby Bluetooth device - pick FootCtrl (or the M-Vave / Chocolate entry).');
+  const t0 = Date.now();
+  try { await choc.choose(true); } catch (e) { explainChooserError('Chocolate', e, t0); }
 });
 $('chUsb').addEventListener('click', () => { keepAwake(); useUsb(); });
 $('chDisconnect').addEventListener('click', () => {
